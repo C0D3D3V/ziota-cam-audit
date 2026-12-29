@@ -14,12 +14,26 @@ capture_pid=
 watch_pid=
 
 watch_devices() {
-  local before="" now mac
+  # Poll the station list and track each station's "connected time". A reassociation
+  # resets that counter, so a power-cycle of the same MAC is detected as a reconnect even
+  # when the AP keeps the station entry across the gap (which the plain MAC-set diff missed).
+  local mac t
+  declare -A ct now
   while sleep 2; do
-    now=$(iw dev "$ap" station dump 2>/dev/null | awk '/^Station/{print $2}' | sort)
-    for mac in $(comm -13 <(echo "$before") <(echo "$now")); do echo "$(date +%T)  connected     $mac"; done
-    for mac in $(comm -23 <(echo "$before") <(echo "$now")); do echo "$(date +%T)  disconnected  $mac"; done
-    before=$now
+    now=()
+    while read -r mac t; do
+      now[$mac]=$t
+      if [ -z "${ct[$mac]:-}" ]; then
+        echo "$(date +%T)  connected     $mac"
+      elif [ "$t" -lt "${ct[$mac]}" ]; then
+        echo "$(date +%T)  reconnected   $mac"
+      fi
+    done < <(iw dev "$ap" station dump 2>/dev/null | awk '/^Station/{m=$2} /connected time:/{print m, $3}')
+    for mac in "${!ct[@]}"; do
+      [ -z "${now[$mac]:-}" ] && echo "$(date +%T)  disconnected  $mac"
+    done
+    ct=()
+    for mac in "${!now[@]}"; do ct[$mac]=${now[$mac]}; done
   done
 }
 
@@ -27,7 +41,7 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   set +e
-  if [ -n "$watch_pid" ]; then kill "$watch_pid"; fi
+  if [ -n "$watch_pid" ]; then pkill -P "$watch_pid"; kill "$watch_pid"; fi
   if [ -n "$capture_pid" ]; then kill -INT "$capture_pid"; wait "$capture_pid"; fi
   nmcli connection delete "$profile"
   iw dev "$ap" del
