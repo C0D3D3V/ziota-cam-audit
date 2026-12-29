@@ -10,9 +10,12 @@ Modes:
   --relay    experimental: ask the server to push to its relay, then pull it by RTSP
              (video goes through the vendor server). Needs --relay-host.
 
-The camera pushes RTP (Motion JPEG video + PCMU audio). It streams in bursts and only
-keeps going if "start" is re-sent, which resets the RTP stream; we rewrite sequence
-numbers / timestamps / SSRC so the player sees one continuous stream.
+The camera pushes RTP (Motion JPEG video + PCMU audio). By default we do what the app does
+on a same-LAN (local) connect: one "start" (notify-live-event eventType 1), then a keepAlive
+event (eventType 0) every few seconds and UDP keepalives to the camera on the LAN ("App send
+hello" every 1 s, "App send heart for stun" every 4 s), and never another start. If the
+camera stalls anyway, --rearm re-sends start on a timer (each start resets the RTP stream,
+so we rewrite sequence numbers / timestamps / SSRC to keep the player on one stream).
 """
 import argparse
 import json
@@ -30,13 +33,14 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import wifi_setup as w
 import account
 
 API = "http://ipc.gps555.net/api"
 VIDEO_PORT, AUDIO_PORT = 5004, 5006
 STUN_HOST, STUN_PORT = "stun.gps555.net", 13478
 DEFINITION = {"FHD": 0, "HD": 1, "SD": 2}
+# notify-live-event eventType values, from the app's CameraEventType enum.
+LIVE_KEEPALIVE, LIVE_START, LIVE_STOP = 0, 1, 3
 
 
 def call(path, token, params):
@@ -102,7 +106,9 @@ def start_consumer(args, source):
         return subprocess.Popen(["mpv", "--no-cache", "--profile=low-latency",
                                  "--demuxer-lavf-o=protocol_whitelist=[file,udp,rtp,tcp]", source])
     return subprocess.Popen(["ffplay", "-hide_banner", "-loglevel", "warning", "-protocol_whitelist",
-                             "file,udp,rtp,tcp", "-fflags", "nobuffer", "-flags", "low_delay", "-i", source])
+                             "file,udp,rtp,tcp", "-fflags", "nobuffer", "-flags", "low_delay",
+                             "-avioflags", "direct", "-reorder_queue_size", "0", "-framedrop",
+                             "-i", source])
 
 
 def run_relay(args, token):
@@ -143,7 +149,7 @@ def run_push(args, token, appid):
 
     fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(0.3)
-    push = w.build_packet(b"\x00\x14" + args.rtp_port.to_bytes(2, "big"))
+    HELLO, HEART = b"App send hello", b"App send heart for stun"
     cam_targets = []  # endpoints we punch toward
 
     def arm():
@@ -156,11 +162,19 @@ def run_push(args, token, appid):
             if ip and port and (ip, int(port)) not in cam_targets:
                 cam_targets.append((ip, int(port)))
 
-    # Establish the stream once. The camera sends one continuous RTP flow; re-sending
-    # "start" resets it (sequence jumps, hard stutter), so we only re-arm when video
-    # actually stalls. "App send hello" keeps the NAT hole and the push alive meanwhile.
-    call("/v1/ipc/notify-live-event", token, {"uid": args.uid, "eventType": 1})
+    def live(event_type):
+        call("/v1/ipc/notify-live-event", token,
+             {"appId": appid, "uid": args.uid, "eventType": event_type})
+
+    # Order matters: register our address (send-stun-addr) and read the camera's STUN
+    # address BEFORE "start", exactly as the app does. If start comes first the camera has
+    # nowhere to push yet and sends only one burst (this was the tool's hard lag). After
+    # that, hold the one session with a keepAlive event (eventType 0) every
+    # keepalive_interval plus the UDP keepalives ("App send hello" 1 s, "App send heart for
+    # stun" 4 s), never another start. --rearm (off by default) re-sends start on a timer.
     arm()
+    call("/v1/ipc/stun-addr/" + args.uid, token, {})
+    live(LIVE_START)
 
     # Resequencing state: a rare re-arm starts a new SSRC/seq; we rewrite them so the
     # player still sees one continuous stream.
@@ -170,22 +184,29 @@ def run_push(args, token, appid):
     prev_marker = {VIDEO_PORT: True, AUDIO_PORT: True}
     cam = None
     now = time.time()
-    last_hello = last_rx = now
+    last_hello = last_heart = last_keepalive = last_rx = now
     deadline = now + args.seconds if args.seconds else None
     try:
         while consumer.poll() is None:
             now = time.time()
             if deadline and now > deadline:
                 break
-            if now - last_hello > 0.5:
-                for t in (cam_targets if cam is None else [cam]):
-                    s.sendto(b"App send hello", t)
-                    s.sendto(push, t)
+            targets = cam_targets if cam is None else [cam]
+            if now - last_hello > args.hello_interval:
+                for t in targets:
+                    s.sendto(HELLO, t)
                 last_hello = now
-            if now - last_rx > args.rearm:
-                call("/v1/ipc/notify-live-event", token, {"uid": args.uid, "eventType": 1})
+            if not args.no_heart and now - last_heart > args.heart_interval:
+                for t in targets:
+                    s.sendto(HEART, t)
+                last_heart = now
+            if now - last_keepalive > args.keepalive_interval:
+                live(LIVE_KEEPALIVE)
+                last_keepalive = now
+            if args.rearm and now - last_rx > args.rearm:
                 arm()
-                last_rx = now
+                live(LIVE_START)
+                last_rx = last_keepalive = now
             try:
                 d, a = s.recvfrom(65535)
             except socket.timeout:
@@ -213,7 +234,7 @@ def run_push(args, token, appid):
         pass
     finally:
         # Tell the camera to stop pushing, so we do not leave a stale P2P session behind.
-        call("/v1/ipc/notify-live-event", token, {"uid": args.uid, "eventType": 3})
+        live(LIVE_STOP)
         if consumer.poll() is None:
             consumer.send_signal(signal.SIGINT)
             try:
@@ -238,7 +259,15 @@ def main():
     p.add_argument("--snapshot", metavar="FILE", help="save one frame instead of playing")
     p.add_argument("--no-audio", action="store_true")
     p.add_argument("--definition", choices=list(DEFINITION), help="set resolution (accepted, but no effect seen)")
-    p.add_argument("--rearm", type=float, default=4.0, help="re-trigger only after video stalls this many seconds")
+    p.add_argument("--hello-interval", type=float, default=1.0,
+                   help='seconds between "App send hello" keepalives (the app uses 1)')
+    p.add_argument("--heart-interval", type=float, default=4.0,
+                   help='seconds between "App send heart for stun" keepalives (the app uses 4)')
+    p.add_argument("--no-heart", action="store_true", help="do not send the stun heart keepalive (A/B testing)")
+    p.add_argument("--keepalive-interval", type=float, default=5.0,
+                   help="seconds between keepAlive events (eventType 0), as the app sends (no effect seen alone)")
+    p.add_argument("--rearm", type=float, default=0.0,
+                   help="0 = off (app-faithful); else re-send start (eventType 1, resets the flow) every N s of no video")
     p.add_argument("--seconds", type=int, default=0, help="stop after N seconds (0 = until player closes)")
     args = p.parse_args()
 
