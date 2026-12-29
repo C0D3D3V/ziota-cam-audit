@@ -31,9 +31,9 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wifi_setup as w
+import account
 
 API = "http://ipc.gps555.net/api"
-ACCOUNT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "captures", "account.json")
 VIDEO_PORT, AUDIO_PORT = 5004, 5006
 STUN_HOST, STUN_PORT = "stun.gps555.net", 13478
 DEFINITION = {"FHD": 0, "HD": 1, "SD": 2}
@@ -227,6 +227,7 @@ def run_push(args, token, appid):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("uid", help="camera device id")
+    p.add_argument("-a", "--account", help="Konto-Alias aus account.json (Standard: aktives)")
     p.add_argument("--local-ip", default="10.42.0.1", help="this host's IP on the camera's LAN")
     p.add_argument("--cam-ip", default="10.42.0.251", help="camera IP on the LAN (direct mode)")
     p.add_argument("--rtp-port", type=int, default=60000)
@@ -241,7 +242,9 @@ def main():
     p.add_argument("--seconds", type=int, default=0, help="stop after N seconds (0 = until player closes)")
     args = p.parse_args()
 
-    acc = json.load(open(ACCOUNT))
+    acc = account.resolve(args.account)
+    if not acc.get("token") or not acc.get("userid"):
+        sys.exit("gewaehltes Konto hat kein Token/keine userid; erst account.py login")
     token, appid = acc["token"], str(acc["userid"])
 
     if args.definition:

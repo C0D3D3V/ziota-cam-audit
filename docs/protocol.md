@@ -200,6 +200,12 @@ Wert. Das Passwort wird als MD5 des (getrimmten) Klartexts gesendet, klein. Erfo
 Kamera ans Konto binden: POST `/v1/family/add-ipc` mit `{uid, force:false, regCode:0}` und
 dem Bearer-Token. Für ein bereits provisioniertes Gerät reicht die uid. Antwort code 200.
 
+Ist die Kamera schon an ein anderes Konto gebunden, lehnt `force:false` ab:
+`code 500, "device already bound"`. Mit `force:true` bindet derselbe Aufruf die Kamera
+dennoch an das anfragende Konto um, Antwort `code 200, "OK"`. Gemessen mit einem frisch
+angelegten Konto ohne Vorbeziehung zum Gerät, allein mit der uid, ohne Besitznachweis.
+Danach lieferte der Live-Abruf (`stream.py`) über das neue Konto Video (Befund F-10).
+
 Wirkung des Bindens: Aufrufe, die als Gast 401 gaben, funktionieren jetzt. `get-sig-ip`
 liefert `sig.gps555.net:8882`, `send-stun-addr` und `notify-live-event` sind frei
 (`notify-live-event` braucht aber die richtigen Parameter, liefert sonst 500).
@@ -209,8 +215,16 @@ nur der Geräte-ID (uid) an das Konto binden. Wer die uid einer fremden, noch ni
 gebundenen Kamera kennt, kann sie an sein eigenes Konto binden. Die uid steht im Klartext
 im Funkverkehr und auf dem Gerät.
 
-Werkzeug: `tools/account.py` (register, login, bind, status). Zugangsdaten und Token liegen
-in `captures/account.json` (gitignoriert).
+**Sicherheitsbefund (F-10, kritisch).** `add-ipc` mit `force:true` übernimmt auch eine
+bereits an ein anderes Konto gebundene, aktiv genutzte Kamera, allein mit der uid und ohne
+Besitznachweis. Der bisherige Besitzer wird aus der Bindung verdrängt, das übernehmende
+Konto erhält den vollständigen Live-Stream. Empfehlung: `force` nur dem gebundenen Konto
+oder nach einem Besitznachweis am Gerät erlauben.
+
+Werkzeug: `tools/account.py` (register, login, bind, list, use, remove, status; `bind`
+nimmt `--force`). Mehrere Konten liegen gleichzeitig unter kurzen Aliasen in
+`captures/account.json` (gitignoriert), eines ist aktiv; `stream.py` nutzt das aktive oder
+ein per `-a` gewähltes Konto.
 
 ## Vollständiger Videoabruf über die Cloud ohne App (gemessen, funktioniert)
 

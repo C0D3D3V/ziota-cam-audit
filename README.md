@@ -15,7 +15,9 @@ funktionieren mit frei verfügbaren Werkzeugen.
 
 Das einzige wirksame Geheimnis des Geräts ist seine Geräte-ID (uid). Sie steht im
 Klartext im Funkverkehr und auf dem Gerät und genügt bereits, um eine noch nicht
-gebundene Kamera an ein beliebiges Konto zu binden.
+gebundene Kamera an ein beliebiges Konto zu binden. Schwerer noch: eine bereits an ein
+anderes Konto gebundene, aktiv genutzte Kamera lässt sich allein mit der uid über
+`add-ipc` mit `force` übernehmen, der bisherige Besitzer wird dabei verdrängt.
 
 Trotz der Produktbezeichnung "1080P" liefert der Live-Stream auf allen beobachteten
 Wegen 640x480.
@@ -24,6 +26,7 @@ Die wichtigsten Befunde:
 
 | ID | Befund | Schweregrad |
 |---|---|---|
+| F-10 | Übernahme einer bereits gebundenen Kamera allein mit der Geräte-ID | Kritisch |
 | F-01 | Durchgängig unverschlüsselte Kommunikation | Hoch |
 | F-02 | Offener Hotspot, Video ohne Passwort | Hoch |
 | F-03 | WLAN-Zugangsdaten im Klartext über offenen Funk übertragen | Hoch |
@@ -67,12 +70,36 @@ stimmen mit denen der Kamera überein, das Gerät gehört also zu dieser App.
 
 | Stufe | Bedeutung |
 |---|---|
+| Kritisch | Vollständige Übernahme oder Kompromittierung des Geräts ohne nennenswerte Vorbedingungen |
 | Hoch | Vertraulichkeit oder Kontrolle über das Gerät unmittelbar gefährdet, geringer Aufwand |
 | Mittel | Ausnutzbar unter zusätzlichen Bedingungen oder mit begrenzter Wirkung |
 | Niedrig | Geringe praktische Auswirkung |
 | Informativ | Kein Sicherheitsmangel im engeren Sinn, aber für die Bewertung relevant |
 
 ## 5. Befunde im Detail
+
+### F-10 Übernahme einer bereits gebundenen Kamera allein mit der Geräte-ID (Kritisch)
+
+`POST /v1/family/add-ipc` mit `{uid, force:true}` bindet eine Kamera auch dann an ein
+fremdes Konto, wenn sie bereits an ein anderes Konto gebunden ist. Ohne `force` lehnt der
+Server mit `code 500, "device already bound"` ab; mit `force:true` antwortet er `code 200,
+"OK"` und überträgt das Gerät an das anfragende Konto. Ein Nachweis des Besitzes wird nicht
+verlangt, es genügt die Kenntnis der uid.
+
+**Auswirkung.** Wer die uid kennt, übernimmt eine fremde, aktiv genutzte Kamera
+vollständig: Der bisherige Besitzer wird aus der Bindung verdrängt, das Angreiferkonto
+erhält den Live-Stream über die Cloud. Da die uid im Klartext im Funkverkehr und auf dem
+Gerät steht (F-08), ist die einzige Hürde ihre Kenntnis. Dies ist die Eskalation von F-04
+von einer noch nicht gebundenen auf eine bereits gebundene Kamera.
+
+**Nachweis.** Mit einem frisch angelegten Konto ohne jede Vorbeziehung zum Gerät:
+`tools/account.py bind <uid> --force` liefert ohne `force` die Antwort
+`500 "device already bound"`, mit `force:true` die Antwort `200 "OK"`. Anschließend
+lieferte `tools/stream.py <uid>` über dasselbe Angreiferkonto das Live-Bild.
+
+**Empfehlung.** `force` nur dem bereits gebundenen Konto oder nach einem Besitznachweis am
+Gerät erlauben. Die Übernahme eines gebundenen Geräts ohne vorherige Entbindung
+grundsätzlich verweigern und den bisherigen Besitzer über eine Neubindung benachrichtigen.
 
 ### F-01 Durchgängig unverschlüsselte Kommunikation (Hoch)
 
@@ -122,7 +149,8 @@ provisioniertes, noch nicht gebundenes Gerät genügt die uid.
 
 **Auswirkung.** Wer die uid einer fremden, noch nicht gebundenen Kamera kennt, kann sie
 an das eigene Konto binden. Die uid steht im Klartext im Funkverkehr und auf dem Gerät
-(siehe F-08).
+(siehe F-08). Eine bereits gebundene Kamera lässt sich zudem per `force` übernehmen
+(siehe F-10).
 
 **Nachweis.** Nachgebildet mit `tools/account.py` (register, login, bind).
 
@@ -196,6 +224,7 @@ vermutlich auf Marketing oder auf Standfotos.
 | Auflösung | 640x480 auf allen Wegen; `definition` ändert sie nicht; 1080p nicht erreicht |
 | Konto ohne App anlegen | ja, ohne E-Mail-Bestätigung (`tools/account.py`) |
 | Kamera ohne App binden | ja, nur mit der Geräte-ID über `/v1/family/add-ipc` |
+| Bereits gebundene Kamera übernehmen | ja, per `add-ipc` mit `force:true`, nur mit der Geräte-ID, Besitzer wird verdrängt |
 
 ## 7. Methodik
 
@@ -237,7 +266,7 @@ landen in `captures/` (gitignoriert).
 | `tools/lab_ap.sh` | Test-WLAN mit Mitschnitt, Internet gesperrt oder mit `--internet` erlaubt |
 | `tools/traffic_summary.sh` | Mitschnitt auswerten: DNS, Verbindungen, Datenmenge je Gegenstelle |
 | `tools/app_client.py` | Cloud-API der App nachspielen: Gast-Token, `send-stun-addr`, Lochstanzen zur Kamera |
-| `tools/account.py` | Konto anlegen, anmelden, Kamera binden (ohne App) |
+| `tools/account.py` | Konten anlegen, anmelden, Kamera binden (mehrere Konten, `bind --force`) |
 | `tools/stream.py` | Live-Video über die Cloud ziehen und ein Bild speichern (ohne App) |
 | `tools/portscan.py` | alle TCP-Ports scannen, erkennt WLAN-Abbrüche und wiederholt betroffene Blöcke |
 | `tools/ble_gatt_read.py` | Bluetooth-Dienste auslesen, ohne zu schreiben |
