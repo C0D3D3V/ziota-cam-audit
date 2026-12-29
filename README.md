@@ -219,8 +219,8 @@ vermutlich auf Marketing oder auf Standfotos.
 | Cloud-API ohne App nachgebaut | ja: Gast-Token und `send-stun-addr` funktionieren |
 | Kamera sendet an frei gewählte Adresse | ja, nachgewiesen mit `app_client.py` |
 | Verschlüsselung | keine auf allen Kanälen (HTTP-API, Steuerung, STUN, P2P, lokales RTSP) |
-| Live-Abruf über die Cloud komplett ohne App | funktioniert: Konto binden + `notify-live-event` start + `send-stun-addr`, Kamera schiebt RTP/MJPEG 640x480 |
-| Relay-Weg über China-Server | Auslöser bekannt (`notify-live-event`, Event `relay`), nicht getestet |
+| Live-Abruf über die Cloud komplett ohne App | funktioniert und läuft durchgehend: Konto binden, `send-stun-addr` (Adresse registrieren) vor `notify-live-event` start, dann keepAlive, Kamera schiebt RTP/MJPEG 640x480 |
+| Relay-Weg über China-Server | funktioniert: `notify-live-event` Event `relay`, Video als Klartext-RTP vom Relay-Server |
 | Auflösung | 640x480 auf allen Wegen; `definition` ändert sie nicht; 1080p nicht erreicht |
 | Konto ohne App anlegen | ja, ohne E-Mail-Bestätigung (`tools/account.py`) |
 | Kamera ohne App binden | ja, nur mit der Geräte-ID über `/v1/family/add-ipc` |
@@ -268,6 +268,7 @@ landen in `captures/` (gitignoriert).
 | `tools/app_client.py` | Cloud-API der App nachspielen: Gast-Token, `send-stun-addr`, Lochstanzen zur Kamera |
 | `tools/account.py` | Konten anlegen, anmelden, Kamera binden (mehrere Konten, `bind --force`) |
 | `tools/stream.py` | Live-Video über die Cloud ziehen und ein Bild speichern (ohne App) |
+| `tools/devices.py` | am Konto gebundene Kameras auflisten (uid, Status, Firmware, Akku, SD) |
 | `tools/portscan.py` | alle TCP-Ports scannen, erkennt WLAN-Abbrüche und wiederholt betroffene Blöcke |
 | `tools/ble_gatt_read.py` | Bluetooth-Dienste auslesen, ohne zu schreiben |
 | `tools/decompile_app.sh` | Flutter-App mit blutter in Docker dekompilieren |
@@ -355,15 +356,24 @@ vorhanden):
 2. Token auffrischen: `tools/account.py login`
 3. Ansehen: `tools/stream.py <geräte-id>`
 
-Optionen von `stream.py`: `--snapshot bild.jpg` (ein Standbild statt Player),
+`stream.py` registriert erst die eigene Adresse (`send-stun-addr`, plus `stun-addr`-Abruf)
+und löst dann den Start aus; dadurch schiebt die Kamera durchgehend statt in Bursts (das
+behebt den früheren harten Lag). Die Session wird mit keepAlive (alle 5 s) sowie den
+UDP-Keepalives `App send hello` (1 s) und `App send heart for stun` (4 s) gehalten.
+
+Weitere Optionen von `stream.py`: `--snapshot bild.jpg` (ein Standbild statt Player),
 `--player mpv`, `--no-audio`, `--definition FHD|HD|SD` (wird angenommen, ändert aber die
-Auflösung nicht), `--local-ip`/`--cam-ip` (falls andere Adressen). Der Stream ist
-RTP/MJPEG mit PCMU-Ton, 640x480, unverschlüsselt.
+Auflösung nicht), `--local-ip`/`--cam-ip` (falls andere Adressen). `--rearm N` (Standard
+aus) sendet bei längerem Stocken erneut start als Fallback; `--hello-interval`,
+`--heart-interval`, `--keepalive-interval`, `--no-heart` stellen die Keepalives. Der Stream
+ist RTP/MJPEG mit PCMU-Ton, 640x480, unverschlüsselt.
+
+Gebundene Kameras am Konto auflisten (Status, Firmware, Akku, SD): `tools/devices.py`
+(`-a <alias>` für ein anderes Konto, `--json` für die rohe Liste).
 
 ## 10. Offene Punkte
 
 - Sendet die Kamera Video an den Hersteller, wenn niemand zuschaut? Bisher nicht beobachtet.
-- Funktioniert der Relay-Weg (Event `relay`), und ist das Video dort auch im Klartext?
 - Lässt sich der Signalisierungsserver durch einen eigenen ersetzen, damit die Kamera
   ohne China läuft?
 - Gibt es überhaupt einen 1080p-Live-Stream, oder nur 640x480? Der Hardware-Weg
@@ -371,7 +381,10 @@ RTP/MJPEG mit PCMU-Ton, 640x480, unverschlüsselt.
 
 Bereits geklärt: Der lokale RTSP-Stream (7070) ist nur im AP-Modus offen, im eigenen WLAN
 nicht. Der Video-Start läuft über `notify-live-event` (eventType start), nicht über
-`send-cmd`. Der Live-Stream ist 640x480 auf allen Wegen.
+`send-cmd`. Der Live-Stream ist 640x480 auf allen Wegen. Der durchgehende Abruf verlangt
+die richtige Reihenfolge: erst `send-stun-addr` (Adresse registrieren), dann
+`notify-live-event` start, sonst nur kurze Bursts. Der Relay-Weg (eventType `relay`)
+funktioniert und liefert das Video ebenfalls als Klartext-RTP/MJPEG.
 
 ## 11. Verwandte Arbeiten
 

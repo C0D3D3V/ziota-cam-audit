@@ -228,26 +228,38 @@ ein per `-a` gewähltes Konto.
 
 ## Vollständiger Videoabruf über die Cloud ohne App (gemessen, funktioniert)
 
-Mit gebundenem Konto streamt die Kamera. Der vollständige Ablauf:
+Mit gebundenem Konto streamt die Kamera. Entscheidend ist die Reihenfolge: erst die eigene
+Adresse registrieren, dann den Start auslösen. Wird start zuerst gesendet, hat die Kamera
+kein Ziel und schiebt nur einen kurzen Burst (das war die Ursache des harten Lags). Der
+vollständige Ablauf, wie ihn auch die App macht:
 
 1. Konto anlegen, anmelden, Kamera binden (siehe oben, `tools/account.py`).
-2. GET `/v1/ipc/notify-live-event?uid=<uid>&eventType=1` (eventType ist die Zahl,
-   1 = start; die Parameter heißen uid und eventType, nicht deviceUID/event).
-3. GET `/v1/ipc/send-stun-addr?appId=<userId>&uid=<uid>&publicIp=<ich>&publicPort=60000`
-   `&privateIp=<ich>&privatePort=60000`. appId ist die eigene userId des Kontos.
-4. Loch stanzen: an den Quellport der Kamera (ihr erstes Paket `msg from firmware`)
-   wiederholt `App send hello` senden, dazu pushVideo `00 14 ea 60` (Port 60000).
-5. Die Kamera schiebt RTP an `10.42.0.1:60000`.
+2. GET `/v1/ipc/send-stun-addr?appId=<userId>&uid=<uid>&publicIp=<ich>&publicPort=60000`
+   `&privateIp=<ich>&privatePort=60000`. Registriert die eigene Adresse und liefert
+   zugleich die Adresse der Kamera (IpcPrivateIP/Port, IpcPublicIP/Port). appId ist die
+   eigene userId des Kontos.
+3. GET `/v1/ipc/stun-addr/<uid>` (liest die STUN-Adresse der Kamera).
+4. GET `/v1/ipc/notify-live-event?appId=<userId>&uid=<uid>&eventType=1` (1 = start). Erst
+   JETZT, nachdem die Adresse registriert ist.
+5. Loch stanzen und halten: an den Kamera-Port (IpcPrivatePort) `App send hello` alle 1 s
+   und `App send heart for stun` alle 4 s senden.
+6. Session offen halten: GET `notify-live-event?...&eventType=0` (keepAlive) alle 5 s. Nie
+   erneut start senden, das setzt den RTP-Strom zurück (SSRC-Sprung) und ruckelt.
+7. Die Kamera schiebt RTP durchgehend an `<ich>:60000`.
+
+Im selben LAN (Kamera und Abrufer am selben Router) läuft das direkt (LAN-direkt), flüssig
+mit rund 66 % Bild-Abdeckung. Scheitert LAN-direkt, z.B. weil das Gerät beim send-stun-addr
+eine fremde private IP meldet (etwa die Mobilfunk-IP), nutzt die App stattdessen
+eventType 5 (relay) und zieht das Video vom Relay-Server (rund 51 % Abdeckung).
 
 Stream: RTP, Videopayload-Typ 26 (Motion JPEG, RFC 2435), dazu Payload-Typ 0 (PCMU-Ton).
 SSRC = 0x456789AB, abgeleitet aus der Geräte-ID (die letzten 8 Hex-Zeichen). Alles
-unverschlüsselt.
+unverschlüsselt. Dekodiert mit einem SDP (m=video RTP/AVP 26, JPEG/90000) und ffmpeg:
+640x480, Bitrate rund 440 kbit/s.
 
-Dekodiert mit einem SDP (m=video RTP/AVP 26, JPEG/90000) und ffmpeg: ein Bild in 640x480,
-also dieselbe Auflösung wie der lokale RTSP-Stream, nur höhere Bildrate. Bitrate rund
-440 kbit/s.
-
-Werkzeug: `tools/stream.py` (löst aus, leitet das RTP-JPEG an ffmpeg, schreibt ein Bild).
+Werkzeug: `tools/stream.py` (registriert, löst aus, hält mit keepAlive/hello/heart und
+leitet das RTP-JPEG an einen Player oder schreibt ein Bild). Das frühere Verhalten, bei
+Stocken erneut start zu senden, ist nur noch optionaler Fallback (`--rearm`, Standard aus).
 
 ## Videowege (aus der App, teils gemessen)
 
@@ -299,11 +311,16 @@ Drei Videowege:
   `Authorization: Bearer guest_...` nutzbar, ohne Passwort.
 - GET `/v1/ipc/send-stun-addr?appId&uid&publicIp&publicPort&privateIp&privatePort`: Server
   merkt sich die Adresse für die Kamera und liefert zugleich die aktuelle Adresse der
-  Kamera (IpcPublicIP/Port, IpcPrivateIP/Port). Der gemeldete Kamera-Port ist der NAT-Port,
-  nicht der echte LAN-Port.
-- GET `/v1/ipc/notify-live-event` (Param deviceUID, Event aus keepAlive, stop, pause,
-  relay, connected, start) schaltet Live- und Relay-Events. Event relay lässt die Kamera
-  zum Relay schieben.
+  Kamera (IpcPublicIP/Port, IpcPrivateIP/Port). Im selben LAN ist IpcPrivatePort der echte
+  LAN-Port der Kamera. Muss VOR notify-live-event start kommen, sonst nur ein Burst.
+- GET `/v1/ipc/stun-addr/<uid>`: liefert die STUN-Adresse der Kamera. Die App ruft es
+  direkt vor dem Start.
+- GET `/v1/ipc/?terminalFamilyId=<userId>`: die am Konto gebundenen Kameras (data.list mit
+  uid, name, deviceType, onlineState, mediaState, version, power, sdState usw.). Werkzeug
+  `tools/devices.py`.
+- GET `/v1/ipc/notify-live-event` (Param appId, uid, eventType: 0 keepAlive, 1 start,
+  2 pause, 3 stop, 4 connected, 5 relay) schaltet Live- und Relay-Events. start löst den
+  Push aus, keepAlive (alle 5 s) hält die Session, relay lässt die Kamera zum Relay schieben.
 - GET `/v1/ipc-function/get-sig-ip` (Param supportLoadBalance=1) liefert Signalisierungs-
   und Lastverteiler-IP.
 - POST `/v1/cmd/send-cmd` schickt cloud-vermittelt einen Befehl an die Kamera.
