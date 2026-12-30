@@ -269,6 +269,8 @@ landen in `captures/` (gitignoriert).
 | `tools/account.py` | Konten anlegen, anmelden, Kamera binden (mehrere Konten, `bind --force`) |
 | `tools/stream.py` | Live-Video über die Cloud ziehen und ein Bild speichern (ohne App) |
 | `tools/devices.py` | am Konto gebundene Kameras auflisten (uid, Status, Firmware, Akku, SD) |
+| `tools/sigserver.py` | lokaler Signalisierungsserver (TCP 8882 + STUN + Media-Relay): Kamera ohne Hersteller-Cloud streamen |
+| `tools/restart.py` | Kamera per Cloud neu starten (send-cmd restart), z.B. für Reconnect auf den lokalen Server |
 | `tools/portscan.py` | alle TCP-Ports scannen, erkennt WLAN-Abbrüche und wiederholt betroffene Blöcke |
 | `tools/ble_gatt_read.py` | Bluetooth-Dienste auslesen, ohne zu schreiben |
 | `tools/decompile_app.sh` | Flutter-App mit blutter in Docker dekompilieren |
@@ -374,8 +376,6 @@ Gebundene Kameras am Konto auflisten (Status, Firmware, Akku, SD): `tools/device
 ## 10. Offene Punkte
 
 - Sendet die Kamera Video an den Hersteller, wenn niemand zuschaut? Bisher nicht beobachtet.
-- Lässt sich der Signalisierungsserver durch einen eigenen ersetzen, damit die Kamera
-  ohne China läuft?
 - Gibt es überhaupt einen 1080p-Live-Stream, oder nur 640x480? Der Hardware-Weg
   (UART/Firmware) könnte das klären.
 
@@ -384,7 +384,10 @@ nicht. Der Video-Start läuft über `notify-live-event` (eventType start), nicht
 `send-cmd`. Der Live-Stream ist 640x480 auf allen Wegen. Der durchgehende Abruf verlangt
 die richtige Reihenfolge: erst `send-stun-addr` (Adresse registrieren), dann
 `notify-live-event` start, sonst nur kurze Bursts. Der Relay-Weg (eventType `relay`)
-funktioniert und liefert das Video ebenfalls als Klartext-RTP/MJPEG.
+funktioniert und liefert das Video ebenfalls als Klartext-RTP/MJPEG. Der
+Signalisierungsserver lässt sich **vollständig lokal ersetzen** (`tools/sigserver.py` plus
+`lab_ap.sh --sigserver`): Die Kamera streamt dann durchgehend RTP/MJPEG ohne jede
+China-Verbindung, Signalisierung und STUN laufen lokal. Details in `docs/protocol.md`.
 
 ## 11. Verwandte Arbeiten
 

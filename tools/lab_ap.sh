@@ -1,15 +1,25 @@
 #!/bin/bash
 # Isolated test WiFi for the camera with packet capture. Stop with Ctrl+C.
-# Usage: sudo lab_ap.sh <wifi interface> [--internet]
+# Usage: sudo lab_ap.sh <wifi interface> [--internet] [--sigserver]
 set -euo pipefail
 
-parent=${1:?usage: sudo lab_ap.sh <wifi interface> [--internet]}
-internet=${2:-}
+parent=${1:?usage: sudo lab_ap.sh <wifi interface> [--internet] [--sigserver]}
+shift
+internet=
+sigserver=
+for arg in "$@"; do
+  case "$arg" in
+    --internet) internet=--internet ;;
+    --sigserver) sigserver=1 ;;
+    *) echo "unknown option $arg" >&2; exit 2 ;;
+  esac
+done
 ap=ziotlab0
 profile=ziota-lab
 table=ziotlab
 user=${SUDO_USER:?run this with sudo}
 captures=$(realpath "$(dirname "$0")/..")/captures
+sig_dns=/etc/NetworkManager/dnsmasq-shared.d/ziota-sig.conf
 capture_pid=
 watch_pid=
 
@@ -43,6 +53,7 @@ cleanup() {
   set +e
   if [ -n "$watch_pid" ]; then pkill -P "$watch_pid"; kill "$watch_pid"; fi
   if [ -n "$capture_pid" ]; then kill -INT "$capture_pid"; wait "$capture_pid"; fi
+  rm -f "$sig_dns"
   nmcli connection delete "$profile"
   iw dev "$ap" del
   nft delete table inet "$table"
@@ -51,7 +62,6 @@ cleanup() {
   echo "Cleaned up. Captures are in $captures"
 } 2>/dev/null
 
-if [ "$internet" != "" ] && [ "$internet" != "--internet" ]; then echo "unknown option $internet" >&2; exit 2; fi
 if [ -e "/sys/class/net/$ap" ]; then echo "$ap already exists, is the lab still running?" >&2; exit 1; fi
 
 # The radio supports only one channel at a time, so the test WiFi must share the channel of an active connection.
@@ -68,6 +78,8 @@ if [ "$internet" = "--internet" ]; then
 else
   forward_rule="counter drop"
 fi
+# --sigserver opens TCP 8882 to this host so the camera can reach a local signaling server.
+if [ -n "$sigserver" ]; then sig_rule="iifname $ap tcp dport 8882 accept"; else sig_rule=; fi
 
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -87,6 +99,7 @@ table inet $table {
     iifname $ap ct state established,related accept
     iifname $ap meta l4proto icmp accept
     iifname $ap meta l4proto udp accept
+    $sig_rule
     iifname $ap counter drop
   }
 }
@@ -113,6 +126,12 @@ nmcli connection add save no type wifi con-name "$profile" ifname "$ap" ssid "$p
   802-11-wireless.cloned-mac-address permanent \
   wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
   wifi-sec.pmf disable wifi-sec.psk "$password" ipv4.method shared ipv6.method disabled >/dev/null
+# --sigserver: resolve the camera's signaling server to this host, so it reaches a local
+# sigserver on 8882 instead of China. The shared-mode dnsmasq reads this on connection up.
+if [ -n "$sigserver" ]; then
+  install -d /etc/NetworkManager/dnsmasq-shared.d
+  printf 'address=/sig.gps555.net/10.42.0.1\naddress=/stun.gps555.net/10.42.0.1\n' > "$sig_dns"
+fi
 nmcli --wait 30 connection up "$profile"
 
 file=$captures/$(date +%Y%m%d_%H%M%S)$([ -n "$internet" ] && echo _internet || echo _offline).pcap
@@ -124,6 +143,7 @@ cat <<INFO
   SSID:      $profile  (channel $channel)
   Password:  $password
   Internet:  $([ -n "$internet" ] && echo "ALLOWED" || echo "blocked, only DNS lookups are answered")
+  Sigserver: $([ -n "$sigserver" ] && echo "TCP 8882 open + sig.gps555.net -> 10.42.0.1 (local signaling server)" || echo "blocked")
   Capture:   $file
 
   Stop with Ctrl+C.

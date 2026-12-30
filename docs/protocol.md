@@ -156,6 +156,56 @@ an die Kamera durch (Beispiel, alles Klartext):
 
 Die Kamera stanzt danach ein Loch zu dieser Adresse (sendet `msg from firmware`).
 
+### Stream-Start und Status über 8882 (gemessen, Codec verifiziert)
+
+Nach dem Login hält die Kamera die 8882-Verbindung dauerhaft offen. Der Server treibt den
+Stream darüber. Kamera -> Server hat das hohe cmd-Bit nicht gesetzt, Server -> Kamera schon
+(0x80.. bzw. 0x90..). Beobachtete Befehle:
+
+- Kamera `0x0001` Login (uid + Firmware `TXW817_A_V1.0.11.84`), Server `0x8000` Antwort mit
+  Media-/STUN-/Relay-Server (im Mitschnitt `156.246.16.24:10000`, `stun.gps555.net:13478`,
+  `47.110.77.193:8885`).
+- Kamera `0x0002` Heartbeat (~30 s, nur uid), Server `0x8001` Ack.
+- Kamera `0x0003` meldet die **eigene P2P-Adresse** (public und private LAN, mit Port, hier
+  `10.42.0.251:54384`). Diesen Port gibt der Server später per `send-stun-addr` als
+  IpcPrivatePort an die App weiter.
+- Kamera `0x0004`/`0x0005` Statuswerte (Lautstärke, Auflösung ...), Server generischer Ack
+  `0x8001` mit data = `seq(2) + cmd(2) + 00` (die seq der Kamera gespiegelt). Falscher Ack
+  (z.B. `cmd|0x8000`) lässt die Kamera die Verbindung nach ~4 s abbrechen.
+- Server `0x8101`: Ziel-Adresse(n) der App an die Kamera (sonst ausgelöst durch
+  `send-stun-addr`). data = appId (**genau 20 Byte**) + zwei Adressen (IP als 20-Byte-String,
+  dann 2-Byte-Port). Ein um ein Byte falscher appId verschiebt die Adresse, die Kamera pusht
+  dann nicht.
+- Server `0x8004`: Live-Event (sonst ausgelöst durch `notify-live-event`). data = appId
+  (**genau 20 Byte**) + eventType (2 Byte): `00 01` = start, `00 00` = keepAlive, `00 03` =
+  stop. start löst den RTP-Push an die per 0x8101 genannte Adresse aus.
+
+Rahmen (verifiziert): `86 86 | cmd(2) | datalen(2) | seq(2) | uidlen(2) | uid | data | xor(1)
+| 0d`, datalen = uidlen + datalänge, xor über alles ab 86 86 bis Datenende.
+
+### STUN und Daten-Hello (gemessen)
+
+Zwischen `0x0004` und `0x0003` macht die Kamera **STUN** (RFC 5389 Binding), um ihre eigene
+Adresse zu lernen; den STUN-Server bekommt sie aus der 0x8000-Antwort (dort
+`stun.gps555.net:13478`). Erst mit dem STUN-Ergebnis sendet sie `0x0003`. Ohne STUN-Antwort
+hängt sie und bricht ab. Ein eigener Server braucht also auch einen **lokalen STUN-Responder**.
+
+Nach dem Start pusht die Kamera nur, solange sie ein **Daten-Hello** bekommt: an den Port,
+auf den sie pusht, muss `App send hello` (alle 1 s) und `App send heart for stun` (alle 4 s)
+gesendet werden, sonst hört sie nach kurzer Zeit auf (wie bei der App).
+
+### Vollständig lokal ohne China (verifiziert)
+
+`tools/sigserver.py` setzt das alles um: 8882-Signalisierung, lokaler STUN (UDP 13478) und
+ein Media-Relay, das auf dem Zielport lauscht, der Kamera Hello/Heart schickt und das RTP an
+den Player weiterreicht (Video pt 26 -> 5004, Audio pt 0 -> 5006). Die Kamera wird per DNS
+auf diesen Server gezeigt (`lab_ap.sh --sigserver` biegt `sig.gps555.net` und
+`stun.gps555.net` auf den Lab-AP um) oder beim WLAN-Einrichten
+(`wifi_setup.py <SSID> --server <server-ip>:8882 --send`). Reboot per `tools/restart.py`
+(send-cmd restart) löst den Reconnect aus. Ergebnis: durchgehender RTP/MJPEG-Stream (~83 %
+Bild-Abdeckung), stabil und lagarm, ganz ohne Hersteller-Cloud. Abspielen mit einer SDP
+(m=video 5004 / m=audio 5006) und ffplay/ffmpeg, Einbindung in Home Assistant per go2rtc.
+
 ## Cloud-API und Stream-Start ohne App (gemessen) [belegt F-06, F-07]
 
 Die App spricht mit `http://ipc.gps555.net/api` (reines HTTP). Anmeldung: POST
